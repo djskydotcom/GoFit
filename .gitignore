@@ -1,0 +1,5 @@
+.buildenv/
+_archive/
+.venv/
+build/
+dist/
