@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+datas = [('GoFit.png', '.'), ('GoFit.ico', '.')]
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('rembg')
@@ -41,6 +41,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=['GoFit.ico'],
 )
 coll = COLLECT(
     exe,

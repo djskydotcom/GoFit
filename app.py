@@ -8,14 +8,17 @@ import tkinter as tk
 from tkinter import ttk, filedialog, colorchooser, messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageFont, ImageOps, ImageChops, ImageFilter
 
-APP_NAME = "GoFit // PROTOTYPE 0003 // BUILD 1.6.5"
+APP_NAME = "GoFit // PROTOTYPE 0003 // BUILD 1.6.6"
 PRESETS = {"16:9": (1600, 900), "9:16": (900, 1600), "1:1": (1200, 1200), "4:5": (1200, 1500)}
 
 class GoFit(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(APP_NAME); self.geometry("1250x800"); self.minsize(1000, 680)
+        self.title(APP_NAME); self.geometry("1250x800"); self.minsize(1000, 680); self.withdraw()
         self._app_icon_photo=None; self.apply_window_icon(self)
+        self._ai_module_state="checking"; self._ai_module_error=None
+        self._splash_started=False; self._splash_phase=0
+        self._show_startup_splash()
         self.source = None; self.source_original=None; self.source_path=None; self.preview_photo = None; self.font_path = None
         self.rembg_sessions={}; self.isolation_running=False; self.ai_subject_mask=None; self.ai_subject_mask_original=None
         self.mask_repair_undo=[]; self.mask_repair_redo=[]; self._repair_last=None; self._repair_cursor=None
@@ -33,6 +36,8 @@ class GoFit(tk.Tk):
         self.refresh_layer_list(); self.update_edit_status(); self.update_tech_status(); self._last_state=self.capture_state()
         self.bind("<Configure>", self._on_resize)
         self.after_idle(self.apply_default_workspace)
+        self.after(40,self._start_ai_module_check)
+        self.after(80,self._animate_startup_splash)
         self.bind_all("<Control-z>",self.shortcut_undo); self.bind_all("<Control-y>",self.shortcut_redo)
         self.bind_all("<Control-d>",self.shortcut_duplicate); self.bind_all("<Delete>",self.shortcut_delete)
         for key,dx,dy in [("Left",-1,0),("Right",1,0),("Up",0,-1),("Down",0,1)]:
@@ -91,7 +96,7 @@ class GoFit(tk.Tk):
         title_actions=ttk.Frame(title); title_actions.pack(side="right")
         ttk.Button(title_actions,text="?",width=3,command=self.open_help_center).pack(side="left",padx=(0,5))
         ttk.Checkbutton(title_actions,text="DARK",variable=self.dark_mode,command=self.apply_theme).pack(side="left")
-        ttk.Label(panel,text="PROTOTYPE 0003 // 試作計画 0003 // DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程 // BUILD 1.6.5").pack(anchor="w",pady=(0,12))
+        ttk.Label(panel,text="PROTOTYPE 0003 // 試作計画 0003 // DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程 // BUILD 1.6.6").pack(anchor="w",pady=(0,12))
         ttk.Button(panel,text="Open image",command=self.open_image).pack(fill="x")
         # Compact command deck // 操作系
         cmd1=ttk.Frame(panel); cmd1.pack(fill="x",pady=(6,2))
@@ -123,12 +128,16 @@ class GoFit(tk.Tk):
         ttk.Button(iq,text="FIT",command=self.fit_image).pack(side="left",fill="x",expand=True,padx=2)
         ttk.Button(iq,text="FILL",command=self.fill_image).pack(side="left",fill="x",expand=True,padx=(2,0))
         ttk.Label(ims,text="Left-drag move · Right-drag rotate · Ctrl+right-drag perspective · Ctrl+Alt+right-drag 3D turn · Shift axis-lock",style="Hint.TLabel",wraplength=310).pack(anchor="w",pady=(5,0))
-        isolatehead=ttk.Frame(panel); isolatehead.pack(fill="x",pady=(14,4))
-        self.isolation_heading=ttk.Label(isolatehead,text="⚠ EXPERIMENTAL SUBJECT ISOLATION // 被写体分離",font=("Consolas",9,"bold"),cursor="hand2")
+        self.ai_card=tk.Frame(panel,bd=0,highlightthickness=1,highlightbackground="#62e6c8",bg="#171d28",cursor="hand2")
+        self.ai_card.pack(fill="x",pady=(14,5))
+        isolatehead=tk.Frame(self.ai_card,bg="#171d28",cursor="hand2"); isolatehead.pack(fill="x",padx=9,pady=(7,2))
+        self.isolation_heading=tk.Label(isolatehead,text="◇  EXPERIMENTAL SUBJECT ISOLATION // 被写体分離",font=("Consolas",9,"bold"),fg="#62e6c8",bg="#171d28",anchor="w",cursor="hand2")
         self.isolation_heading.pack(side="left",fill="x",expand=True)
         self.isolation_expanded=False
         self.isolation_disclosure=ttk.Button(isolatehead,text="▶",width=3,command=self.toggle_isolation_collapse); self.isolation_disclosure.pack(side="right")
-        self.isolation_heading.bind("<Button-1>",lambda e:self.toggle_isolation_collapse())
+        self.ai_card_subtitle=tk.Label(self.ai_card,text="LOCAL AI // OPTIONAL MODULE",font=("Consolas",8),fg="#aab4c2",bg="#171d28",anchor="w",cursor="hand2")
+        self.ai_card_subtitle.pack(fill="x",padx=11,pady=(0,7))
+        for widget in (self.ai_card,isolatehead,self.isolation_heading,self.ai_card_subtitle):widget.bind("<Button-1>",lambda e:self.toggle_isolation_collapse())
         self.isolation_section=ttk.Frame(panel)
         self.isolation_model=tk.StringVar(value="Balanced / General")
         ttk.Label(self.isolation_section,text="LOCAL NEURAL SEGMENTATION MODULE",style="Hint.TLabel").pack(anchor="w",pady=(2,5))
@@ -182,7 +191,7 @@ class GoFit(tk.Tk):
         self.isolation_status=tk.StringVar(value="MODULE STATUS // CHECKING")
         ttk.Label(self.isolation_section,textvariable=self.isolation_status,style="Status.TLabel",wraplength=310).pack(anchor="w",pady=(3,0))
         ttk.Label(self.isolation_section,text="Models download locally on first use. They are not bundled with GoFit.",style="Hint.TLabel",wraplength=310).pack(anchor="w",pady=(3,0))
-        self.after_idle(self.refresh_isolation_status)
+        self.isolation_status.set("MODULE STATUS // CHECKING IN BACKGROUND")
 
         ttk.Label(panel,text="Target ratio",font=("Segoe UI",10,"bold")).pack(anchor="w",pady=(16,4))
         self.ratio=tk.StringVar(value="16:9"); rr=ttk.Frame(panel); rr.pack(fill="x")
@@ -348,6 +357,38 @@ class GoFit(tk.Tk):
         self._axis_guide = None
         self._snap_guide = None
 
+    def _show_startup_splash(self):
+        splash=tk.Toplevel(self); self._startup_splash=splash
+        splash.overrideredirect(True); splash.configure(bg="#0c1017"); splash.attributes("-topmost",True)
+        w,h=520,330; sw=splash.winfo_screenwidth(); sh=splash.winfo_screenheight(); splash.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
+        cv=tk.Canvas(splash,width=w,height=h,bg="#0c1017",highlightthickness=0); cv.pack(fill="both",expand=True); self._splash_canvas=cv
+        cv.create_text(260,42,text="GoFit // ゴーフィット",fill="#62e6c8",font=("Consolas",20,"bold"))
+        cv.create_text(260,70,text="PROTOTYPE 0003 // BUILD 1.6.6",fill="#ff9b8f",font=("Consolas",9,"bold"))
+        self._splash_outer=(125,105,395,235); cv.create_rectangle(*self._splash_outer,outline="#62e6c8",width=2)
+        self._splash_fill=cv.create_rectangle(255,165,265,175,fill="#62e6c8",outline="")
+        art=self._load_help_art((76,76)) if hasattr(self,"_load_help_art") else None
+        self._splash_logo_photo=art
+        self._splash_logo=cv.create_image(260,170,image=art) if art else cv.create_rectangle(248,158,272,182,fill="#ff9b8f",outline="")
+        self._splash_status=cv.create_text(260,272,text="STARTING INTERFACE",fill="#f5efdf",font=("Consolas",9,"bold"))
+        cv.create_text(260,300,text="FIT THE IMAGE. BREAK THE RECTANGLE.",fill="#aab4c2",font=("Consolas",8))
+        splash.update_idletasks()
+
+    def _animate_startup_splash(self):
+        splash=getattr(self,"_startup_splash",None)
+        if not splash or not splash.winfo_exists():return
+        self._splash_phase+=1; q=min(1.0,self._splash_phase/42)
+        l,t,r,b=self._splash_outer; cx=(l+r)/2; cy=(t+b)/2
+        halfw=(r-l-14)*q/2; halfh=(b-t-14)*q/2
+        colors=("#62e6c8","#ff9b8f","#e8c85a","#6ca8ff")
+        self._splash_canvas.coords(self._splash_fill,cx-halfw,cy-halfh,cx+halfw,cy+halfh)
+        self._splash_canvas.itemconfigure(self._splash_fill,fill=colors[(self._splash_phase//8)%len(colors)])
+        stages=((0,"STARTING INTERFACE"),(12,"LOADING IMAGE ENGINE"),(24,"CHECKING LOCAL AI MODULE"),(38,"READY"))
+        text=max((txt for n,txt in stages if self._splash_phase>=n),key=lambda x:next(n for n,txt in stages if txt==x))
+        self._splash_canvas.itemconfigure(self._splash_status,text=text)
+        if q>=1 and (self._ai_module_state!="checking" or self._splash_phase>=55):
+            splash.destroy(); self.deiconify(); self.lift(); self.focus_force(); return
+        self.after(28,self._animate_startup_splash)
+
     def apply_window_icon(self, window):
         ico=self.resource_path("GoFit.ico"); png=self.resource_path("GoFit.png")
         try:
@@ -435,7 +476,7 @@ class GoFit(tk.Tk):
         if self._help_art_photo:ttk.Label(head,image=self._help_art_photo).pack(side="left",padx=(0,14))
         ht=ttk.Frame(head); ht.pack(side="left",fill="both",expand=True)
         ttk.Label(ht,text="GoFit // ゴーフィット",style="Title.TLabel").pack(anchor="w")
-        ttk.Label(ht,text="PROTOTYPE 0003 // BUILD 1.6.5",style="Status.TLabel").pack(anchor="w",pady=(3,8))
+        ttk.Label(ht,text="PROTOTYPE 0003 // BUILD 1.6.6",style="Status.TLabel").pack(anchor="w",pady=(3,8))
         ttk.Label(ht,text="Fit the image. Break the rectangle.",style="Hint.TLabel").pack(anchor="w")
         book=ttk.Notebook(outer); book.pack(fill="both",expand=True)
         quick=ttk.Frame(book,padding=14); storage=ttk.Frame(book,padding=14); about=ttk.Frame(book,padding=14)
@@ -507,7 +548,7 @@ class GoFit(tk.Tk):
         about_text=("GoFit is a compact Windows image-composition utility built around fitting, moving, masking and escaping the ordinary rectangle.\n\n"
                     "Subject Isolation uses rembg and ONNX Runtime. Processing occurs locally. Model files are downloaded separately on first use and can be inspected or removed from the AI Model Storage tab.\n\n"
                     "PROTOTYPE is the project family and catalog identity, not a statement of software maturity.\n\n"
-                    "GoFit // PROTOTYPE 0003 // BUILD 1.6.5")
+                    "GoFit // PROTOTYPE 0003 // BUILD 1.6.6")
         ttk.Label(about,text=about_text,justify="left",wraplength=650).pack(anchor="nw")
         ttk.Button(about,text="OPEN AI MODEL STORAGE",command=lambda:book.select(storage)).pack(anchor="w",pady=(14,0))
         refresh_models(); book.select(initial_tab)
@@ -626,7 +667,7 @@ class GoFit(tk.Tk):
             self.isolation_section.pack_forget(); self.isolation_disclosure.configure(text="▶"); self.isolation_expanded=False
         else:
             # Always reopen immediately after the experimental heading.
-            self.isolation_section.pack(fill="x",after=self.isolation_disclosure.master); self.isolation_disclosure.configure(text="▼"); self.isolation_expanded=True
+            self.isolation_section.pack(fill="x",after=self.ai_card); self.isolation_disclosure.configure(text="▼"); self.isolation_expanded=True
             self.refresh_isolation_status()
         self._sync_tool_scrollregion()
     def update_edit_status(self):
@@ -763,6 +804,12 @@ class GoFit(tk.Tk):
         style.configure("TCombobox",fieldbackground=field,background=section,foreground=fg,arrowcolor=mint)
         style.map("TCombobox",fieldbackground=[("readonly",field)],background=[("active",salmon)],foreground=[("active",black)])
         style.map("TEntry",fieldbackground=[("focus",salmon)],foreground=[("focus",black)],bordercolor=[("focus",salmon_hot)])
+        if hasattr(self,"ai_card"):
+            self.ai_card.configure(bg=panel,highlightbackground=mint)
+            self.isolation_heading.configure(bg=panel,fg=mint)
+            self.ai_card_subtitle.configure(bg=panel,fg=muted)
+            for child in self.ai_card.winfo_children():
+                if isinstance(child,tk.Frame):child.configure(bg=panel)
         if hasattr(self,"tool_canvas"):
             self.tool_canvas.configure(bg=panel)
         if hasattr(self,"layer_list"):
@@ -907,16 +954,28 @@ class GoFit(tk.Tk):
         }.get(self.isolation_model.get(),"isnet-general-use")
 
     def _rembg_available(self):
-        try:
-            import rembg
-            return True
-        except Exception:
-            return False
+        return self._ai_module_state=="ready"
+
+    def _start_ai_module_check(self):
+        def worker():
+            try:
+                import rembg
+                state,error="ready",None
+            except Exception as exc:
+                state,error="missing",str(exc)
+            self.after(0,lambda:self._finish_ai_module_check(state,error))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def _finish_ai_module_check(self,state,error):
+        self._ai_module_state=state; self._ai_module_error=error
+        self.refresh_isolation_status()
 
     def refresh_isolation_status(self):
         if not hasattr(self,"isolation_status"):return
         if self.isolation_running:
             self.isolation_status.set("NEURAL SEGMENTATION ACTIVE // 解析中 // PLEASE HOLD")
+        elif self._ai_module_state=="checking":
+            self.isolation_status.set("MODULE STATUS // CHECKING IN BACKGROUND")
         elif not self._rembg_available():
             self.isolation_status.set('MODULE STATUS // NOT INSTALLED // pip install "rembg[cpu]"')
         elif not self.source:
@@ -931,6 +990,9 @@ class GoFit(tk.Tk):
             return
         if not self.source:
             messagebox.showinfo(APP_NAME, "Open an image before starting subject isolation.")
+            return
+        if self._ai_module_state=="checking":
+            messagebox.showinfo(APP_NAME,"The local AI module is still starting. Please try again in a moment.")
             return
         if not self._rembg_available():
             messagebox.showinfo(
