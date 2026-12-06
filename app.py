@@ -1,19 +1,27 @@
 import os
 import unicodedata
 import threading
+import sys
+import shutil
+import subprocess
 import tkinter as tk
 from tkinter import ttk, filedialog, colorchooser, messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageFont, ImageOps, ImageChops, ImageFilter
 
-APP_NAME = "GoFit // PROTOTYPE 0003 // BUILD 1.5.1"
+APP_NAME = "GoFit // PROTOTYPE 0003 // BUILD 1.6.5"
 PRESETS = {"16:9": (1600, 900), "9:16": (900, 1600), "1:1": (1200, 1200), "4:5": (1200, 1500)}
 
 class GoFit(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME); self.geometry("1250x800"); self.minsize(1000, 680)
+        self._app_icon_photo=None; self.apply_window_icon(self)
         self.source = None; self.source_original=None; self.source_path=None; self.preview_photo = None; self.font_path = None
-        self.rembg_sessions={}; self.isolation_running=False
+        self.rembg_sessions={}; self.isolation_running=False; self.ai_subject_mask=None; self.ai_subject_mask_original=None
+        self.mask_repair_undo=[]; self.mask_repair_redo=[]; self._repair_last=None; self._repair_cursor=None
+        self.repair_view_zoom=1.0; self.repair_view_pan=[0.0,0.0]; self._repair_pan_last=None; self._repair_space_down=False
+        self._repair_preview_job=None; self._repair_stamp_cache={}
+        self._help_art_photo=None
         self.bg = "#20242b"; self.target = PRESETS["16:9"]; self.glyph = "O"
         self.save_path = None; self.glyph_favorites=set(); self.background_image=None; self.background_image_path=None; self.bg2="#ff9b8f"; self.gradient_direction=tk.StringVar(value="Vertical")
         self._preview_job = None
@@ -79,9 +87,11 @@ class GoFit(tk.Tk):
         lc.pack(fill="x"); lc.bind("<<ComboboxSelected>>",self.change_layer_combine)
         self.layer_status=ttk.Label(layers,text="MASK 1 / 1"); self.layer_status.pack(anchor="w",pady=(8,0))
         title=ttk.Frame(panel); title.pack(fill="x")
-        ttk.Label(title,text="GoFit // ゴーフィット",style="Title.TLabel").pack(side="left")
-        ttk.Checkbutton(title,text="DARK",variable=self.dark_mode,command=self.apply_theme).pack(side="right")
-        ttk.Label(panel,text="PROTOTYPE 0003 // 試作計画 0003 // DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程 // BUILD 1.5.1").pack(anchor="w",pady=(0,12))
+        ttk.Label(title,text="GoFit // ゴーフィット",style="Title.TLabel").pack(side="left",fill="x",expand=True)
+        title_actions=ttk.Frame(title); title_actions.pack(side="right")
+        ttk.Button(title_actions,text="?",width=3,command=self.open_help_center).pack(side="left",padx=(0,5))
+        ttk.Checkbutton(title_actions,text="DARK",variable=self.dark_mode,command=self.apply_theme).pack(side="left")
+        ttk.Label(panel,text="PROTOTYPE 0003 // 試作計画 0003 // DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程 // BUILD 1.6.5").pack(anchor="w",pady=(0,12))
         ttk.Button(panel,text="Open image",command=self.open_image).pack(fill="x")
         # Compact command deck // 操作系
         cmd1=ttk.Frame(panel); cmd1.pack(fill="x",pady=(6,2))
@@ -125,12 +135,50 @@ class GoFit(tk.Tk):
         imc=ttk.Combobox(self.isolation_section,textvariable=self.isolation_model,state="readonly",values=["Fast Draft","Everyday / General","Balanced / General","Best Quality","Portrait","Illustration"])
         imc.pack(fill="x")
         self.isolation_refine=tk.BooleanVar(value=False)
+        self.isolation_clean=tk.BooleanVar(value=False)
         self.isolation_decontaminate=tk.BooleanVar(value=False)
         ttk.Checkbutton(self.isolation_section,text="Refine hair / soft edges",variable=self.isolation_refine).pack(anchor="w",pady=(5,0))
+        ttk.Checkbutton(self.isolation_section,text="Clean generated mask",variable=self.isolation_clean).pack(anchor="w")
         ttk.Checkbutton(self.isolation_section,text="Remove edge color fringe",variable=self.isolation_decontaminate).pack(anchor="w")
         ir=ttk.Frame(self.isolation_section); ir.pack(fill="x",pady=(7,3))
         self.isolate_btn=ttk.Button(ir,text="⚠ ISOLATE SUBJECT",command=self.isolate_subject); self.isolate_btn.pack(side="left",fill="x",expand=True,padx=(0,2))
         self.restore_subject_btn=ttk.Button(ir,text="↶ RESTORE ORIGINAL",command=self.restore_original_source); self.restore_subject_btn.pack(side="left",fill="x",expand=True,padx=(2,0))
+        imask=ttk.Frame(self.isolation_section); imask.pack(fill="x",pady=(2,3))
+        ttk.Button(imask,text="SUBJECT",command=self.apply_subject_mask).pack(side="left",fill="x",expand=True,padx=(0,2))
+        ttk.Button(imask,text="BACKGROUND",command=self.apply_background_mask).pack(side="left",fill="x",expand=True,padx=2)
+        ttk.Button(imask,text="EXPORT MASK…",command=self.export_subject_mask).pack(side="left",fill="x",expand=True,padx=(2,0))
+        ttk.Separator(self.isolation_section).pack(fill="x",pady=7)
+        repairhead=ttk.Frame(self.isolation_section); repairhead.pack(fill="x")
+        ttk.Label(repairhead,text="MASK REPAIR // 補修",font=("Consolas",9,"bold")).pack(side="left")
+        self.mask_repair_enabled=tk.BooleanVar(value=False)
+        ttk.Checkbutton(repairhead,text="EDIT ON CANVAS",variable=self.mask_repair_enabled,command=self.toggle_mask_repair).pack(side="right")
+        self.mask_repair_mode=tk.StringVar(value="Erase")
+        mrmode=ttk.Frame(self.isolation_section); mrmode.pack(fill="x",pady=(5,2))
+        ttk.Radiobutton(mrmode,text="ERASE",value="Erase",variable=self.mask_repair_mode,command=self.update_edit_status).pack(side="left")
+        ttk.Radiobutton(mrmode,text="RESTORE",value="Restore",variable=self.mask_repair_mode,command=self.update_edit_status).pack(side="left",padx=(8,0))
+        self.mask_repair_shape=tk.StringVar(value="Circle")
+        shape=ttk.Combobox(self.isolation_section,textvariable=self.mask_repair_shape,state="readonly",values=["Circle","Square","Curve In","Curve Out"])
+        shape.pack(fill="x",pady=(2,0))
+        self.mask_repair_size=self.control(self.isolation_section,"Brush size",1,4000,160,"px",1)
+        self.mask_repair_hardness=self.control(self.isolation_section,"Hardness",0,100,80,"%",1)
+        self.mask_repair_strength=self.control(self.isolation_section,"Strength",1,100,100,"%",1)
+        self.mask_repair_angle=self.control(self.isolation_section,"Brush angle",-180,180,0,"°",1)
+        self.mask_repair_view=tk.StringVar(value="Overlay")
+        viewrow=ttk.Frame(self.isolation_section); viewrow.pack(fill="x",pady=(5,2))
+        ttk.Label(viewrow,text="Repair view").pack(side="left")
+        vc=ttk.Combobox(viewrow,textvariable=self.mask_repair_view,state="readonly",values=["Image","Overlay","Mask"],width=12); vc.pack(side="right"); vc.bind("<<ComboboxSelected>>",lambda e:self.schedule_preview(0))
+        nav=ttk.Frame(self.isolation_section); nav.pack(fill="x",pady=(4,2))
+        ttk.Label(nav,text="View zoom").pack(side="left")
+        ttk.Button(nav,text="−",width=3,command=lambda:self.repair_zoom_button(1/1.25)).pack(side="left",padx=(8,2))
+        self.repair_zoom_label=tk.StringVar(value="100%")
+        ttk.Label(nav,textvariable=self.repair_zoom_label,style="Tech.TLabel",width=7,anchor="center").pack(side="left")
+        ttk.Button(nav,text="+",width=3,command=lambda:self.repair_zoom_button(1.25)).pack(side="left",padx=2)
+        ttk.Button(nav,text="FIT",command=self.repair_view_fit).pack(side="right")
+        history=ttk.Frame(self.isolation_section); history.pack(fill="x",pady=(3,2))
+        ttk.Button(history,text="↶ STROKE",command=self.undo_mask_repair).pack(side="left",fill="x",expand=True,padx=(0,2))
+        ttk.Button(history,text="↷ STROKE",command=self.redo_mask_repair).pack(side="left",fill="x",expand=True,padx=2)
+        ttk.Button(history,text="RESET AI MASK",command=self.reset_ai_mask).pack(side="left",fill="x",expand=True,padx=(2,0))
+        ttk.Label(self.isolation_section,text="Left-drag paint · Wheel size · Ctrl+wheel view zoom · Middle / Shift-drag / Space+drag pan · Right-drag rotate · Alt reverses tool",style="Hint.TLabel",wraplength=310).pack(anchor="w",pady=(2,4))
         self.isolation_status=tk.StringVar(value="MODULE STATUS // CHECKING")
         ttk.Label(self.isolation_section,textvariable=self.isolation_status,style="Status.TLabel",wraplength=310).pack(anchor="w",pady=(3,0))
         ttk.Label(self.isolation_section,text="Models download locally on first use. They are not bundled with GoFit.",style="Hint.TLabel",wraplength=310).pack(anchor="w",pady=(3,0))
@@ -263,6 +311,18 @@ class GoFit(tk.Tk):
         self.canvas.bind("<Alt-B3-Motion>", self.image_rotate_drag_move)
         self.canvas.bind("<Alt-ButtonRelease-3>", self.image_rotate_drag_end)
         self.canvas.bind("<MouseWheel>", self.mouse_wheel)
+        self.canvas.bind("<Motion>", self.repair_motion)
+        self.canvas.bind("<ButtonPress-2>",self.repair_pan_start)
+        self.canvas.bind("<B2-Motion>",self.repair_pan_move)
+        self.canvas.bind("<ButtonRelease-2>",self.repair_pan_end)
+        self.canvas.bind("<Shift-ButtonPress-1>",self.repair_pan_start)
+        self.canvas.bind("<Shift-B1-Motion>",self.repair_pan_move)
+        self.canvas.bind("<Shift-ButtonRelease-1>",self.repair_pan_end)
+        self.bind_all("<KeyPress-space>",self.repair_space_press)
+        self.bind_all("<KeyRelease-space>",self.repair_space_release)
+        self.bind_all("<Control-plus>",lambda e:self.repair_zoom_button(1.25) if self.mask_repair_enabled.get() else None)
+        self.bind_all("<Control-equal>",lambda e:self.repair_zoom_button(1.25) if self.mask_repair_enabled.get() else None)
+        self.bind_all("<Control-minus>",lambda e:self.repair_zoom_button(1/1.25) if self.mask_repair_enabled.get() else None)
         self.canvas.bind("<Shift-MouseWheel>", self.shift_mouse_wheel)
         self.canvas.bind("<Control-MouseWheel>", self.image_mouse_wheel)
         self.canvas.bind("<Control-Shift-MouseWheel>", self.image_shift_mouse_wheel)
@@ -287,6 +347,170 @@ class GoFit(tk.Tk):
         self._hud_job = None
         self._axis_guide = None
         self._snap_guide = None
+
+    def apply_window_icon(self, window):
+        ico=self.resource_path("GoFit.ico"); png=self.resource_path("GoFit.png")
+        try:
+            if os.name=="nt" and os.path.exists(ico):window.iconbitmap(ico)
+        except Exception:pass
+        try:
+            if os.path.exists(png):
+                icon=Image.open(png).convert("RGBA"); icon.thumbnail((64,64),Image.Resampling.LANCZOS)
+                self._app_icon_photo=ImageTk.PhotoImage(icon); window.iconphoto(True,self._app_icon_photo)
+        except Exception:pass
+
+    def resource_path(self, name):
+        """Resolve bundled assets in source and PyInstaller builds."""
+        base=getattr(sys,"_MEIPASS",os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(base,name)
+
+    def _format_bytes(self, value):
+        size=float(max(0,value))
+        for unit in ("B","KB","MB","GB","TB"):
+            if size < 1024 or unit == "TB":
+                return f"{size:.0f} {unit}" if unit in ("B","KB") else f"{size:.1f} {unit}"
+            size/=1024
+
+    def _model_roots(self):
+        roots=[]
+        configured=os.environ.get("U2NET_HOME")
+        if configured: roots.append(os.path.abspath(os.path.expanduser(configured)))
+        roots.extend([
+            os.path.join(os.path.expanduser("~"),".rembg","models"),
+            os.path.join(os.path.expanduser("~"),".u2net"),
+        ])
+        unique=[]
+        for root in roots:
+            if root not in unique: unique.append(root)
+        return unique
+
+    def _model_files(self):
+        found=[]
+        seen=set()
+        for root in self._model_roots():
+            if not os.path.isdir(root): continue
+            for folder,_,names in os.walk(root):
+                for name in names:
+                    path=os.path.join(folder,name)
+                    if path in seen: continue
+                    try:size=os.path.getsize(path)
+                    except OSError:continue
+                    seen.add(path); found.append((path,size))
+        return sorted(found,key=lambda item:item[0].lower())
+
+    def _selected_model_is_downloaded(self):
+        model=self._selected_rembg_model().lower()
+        for path,_ in self._model_files():
+            base=os.path.basename(path).lower()
+            parent=os.path.basename(os.path.dirname(path)).lower()
+            if model in base or model == parent:return True
+        return False
+
+    def _open_folder(self,path):
+        os.makedirs(path,exist_ok=True)
+        try:
+            if os.name=="nt":os.startfile(path)
+            elif sys.platform=="darwin":subprocess.Popen(["open",path])
+            else:subprocess.Popen(["xdg-open",path])
+        except Exception as exc:messagebox.showerror(APP_NAME,f"Could not open folder:\n{exc}")
+
+    def _copy_text(self,text):
+        self.clipboard_clear(); self.clipboard_append(text); self.update()
+
+    def _load_help_art(self,size=(190,190)):
+        path=self.resource_path("GoFit.png")
+        if not os.path.exists(path):
+            path=self.resource_path("gofit.jpg")
+        if not os.path.exists(path):return None
+        try:
+            im=Image.open(path).convert("RGBA"); im.thumbnail(size,Image.Resampling.LANCZOS)
+            return ImageTk.PhotoImage(im)
+        except Exception:return None
+
+    def open_help_center(self,initial_tab=0):
+        win=tk.Toplevel(self); win.title("GoFit // HELP + SYSTEM"); win.geometry("760x650"); win.minsize(650,520); win.transient(self); self.apply_window_icon(win)
+        outer=ttk.Frame(win,padding=14); outer.pack(fill="both",expand=True)
+        head=ttk.Frame(outer); head.pack(fill="x",pady=(0,10))
+        self._help_art_photo=self._load_help_art((116,116))
+        if self._help_art_photo:ttk.Label(head,image=self._help_art_photo).pack(side="left",padx=(0,14))
+        ht=ttk.Frame(head); ht.pack(side="left",fill="both",expand=True)
+        ttk.Label(ht,text="GoFit // ゴーフィット",style="Title.TLabel").pack(anchor="w")
+        ttk.Label(ht,text="PROTOTYPE 0003 // BUILD 1.6.5",style="Status.TLabel").pack(anchor="w",pady=(3,8))
+        ttk.Label(ht,text="Fit the image. Break the rectangle.",style="Hint.TLabel").pack(anchor="w")
+        book=ttk.Notebook(outer); book.pack(fill="both",expand=True)
+        quick=ttk.Frame(book,padding=14); storage=ttk.Frame(book,padding=14); about=ttk.Frame(book,padding=14)
+        book.add(quick,text="QUICK START"); book.add(storage,text="AI MODEL STORAGE"); book.add(about,text="ABOUT")
+        quick_text=("CANVAS CONTROLS\n\n"
+                    "Left-drag   Move active image or mask\n"
+                    "Mouse wheel   Scale / zoom\n"
+                    "Right-drag   Rotate\n"
+                    "Shift   Axis lock while dragging\n"
+                    "Ctrl + right-drag   Perspective\n"
+                    "Ctrl + Alt + right-drag   3D turn\n\n"
+                    "KEYBOARD\n\n"
+                    "Ctrl+Z Undo   Ctrl+Y Redo   Ctrl+D Duplicate mask\n"
+                    "Delete Remove mask   Arrow keys Nudge\n"
+                    "R Reset mask   0 Reset image\n\n"
+                    "Subject Isolation runs locally. A model downloads only when you first use a model that is not already stored.")
+        ttk.Label(quick,text=quick_text,justify="left",wraplength=650).pack(anchor="nw")
+        path_var=tk.StringVar(); total_var=tk.StringVar(); count_var=tk.StringVar()
+        ttk.Label(storage,text="LOCAL NEURAL SEGMENTATION // STORAGE",style="Status.TLabel").pack(anchor="w")
+        ttk.Label(storage,text="Models are separate from GoFit. Removing them frees disk space; using that model again will download it again.",style="Hint.TLabel",wraplength=650).pack(anchor="w",pady=(4,10))
+        tree=ttk.Treeview(storage,columns=("size","path"),show="headings",height=10,selectmode="extended")
+        tree.heading("size",text="SIZE"); tree.heading("path",text="MODEL FILE")
+        tree.column("size",width=90,anchor="e"); tree.column("path",width=500,anchor="w")
+        tree.pack(fill="both",expand=True)
+        status=ttk.Frame(storage); status.pack(fill="x",pady=(8,4))
+        ttk.Label(status,textvariable=count_var,style="Tech.TLabel").pack(side="left")
+        ttk.Label(status,textvariable=total_var,style="Status.TLabel").pack(side="right")
+        ttk.Label(storage,textvariable=path_var,style="Hint.TLabel",wraplength=650).pack(anchor="w",pady=(2,8))
+        def refresh_models():
+            for item in tree.get_children():tree.delete(item)
+            files=self._model_files(); total=sum(size for _,size in files)
+            for path,size in files:tree.insert("","end",values=(self._format_bytes(size),path))
+            count_var.set(f"{len(files)} LOCAL FILE{'S' if len(files)!=1 else ''}")
+            total_var.set(f"TOTAL // {self._format_bytes(total)}")
+            roots=self._model_roots(); existing=next((r for r in roots if os.path.isdir(r)),roots[0])
+            path_var.set(f"MODEL LOCATION // {existing}")
+        def selected_paths():return [tree.item(i,"values")[1] for i in tree.selection()]
+        def remove_selected():
+            paths=selected_paths()
+            if not paths:return messagebox.showinfo(APP_NAME,"Select one or more model files first.",parent=win)
+            total=sum(os.path.getsize(p) for p in paths if os.path.isfile(p))
+            if not messagebox.askyesno(APP_NAME,f"Remove {len(paths)} selected model file(s)?\n\nThis will free approximately {self._format_bytes(total)}. The model will download again if used later.",parent=win):return
+            self.rembg_sessions.clear()
+            failed=[]
+            for path in paths:
+                try:
+                    if os.path.isdir(path):shutil.rmtree(path)
+                    elif os.path.exists(path):os.remove(path)
+                except OSError as exc:failed.append(f"{path}: {exc}")
+            refresh_models(); self.refresh_isolation_status()
+            if failed:messagebox.showerror(APP_NAME,"Some files could not be removed:\n\n"+"\n".join(failed),parent=win)
+        def remove_all():
+            files=self._model_files()
+            if not files:return messagebox.showinfo(APP_NAME,"No downloaded model files were found.",parent=win)
+            total=sum(size for _,size in files)
+            if not messagebox.askyesno(APP_NAME,f"Remove ALL downloaded model files?\n\nThis will free approximately {self._format_bytes(total)}. Models will download again when used.",parent=win):return
+            self.rembg_sessions.clear(); failed=[]
+            for path,_ in files:
+                try:os.remove(path)
+                except OSError as exc:failed.append(f"{path}: {exc}")
+            refresh_models(); self.refresh_isolation_status()
+            if failed:messagebox.showerror(APP_NAME,"Some files could not be removed:\n\n"+"\n".join(failed),parent=win)
+        buttons=ttk.Frame(storage); buttons.pack(fill="x")
+        ttk.Button(buttons,text="OPEN MODEL FOLDER",command=lambda:self._open_folder(next((r for r in self._model_roots() if os.path.isdir(r)),self._model_roots()[0]))).pack(side="left")
+        ttk.Button(buttons,text="COPY PATH",command=lambda:self._copy_text(next((r for r in self._model_roots() if os.path.isdir(r)),self._model_roots()[0]))).pack(side="left",padx=5)
+        ttk.Button(buttons,text="REFRESH",command=refresh_models).pack(side="left")
+        ttk.Button(buttons,text="REMOVE ALL",command=remove_all).pack(side="right")
+        ttk.Button(buttons,text="REMOVE SELECTED",command=remove_selected).pack(side="right",padx=5)
+        about_text=("GoFit is a compact Windows image-composition utility built around fitting, moving, masking and escaping the ordinary rectangle.\n\n"
+                    "Subject Isolation uses rembg and ONNX Runtime. Processing occurs locally. Model files are downloaded separately on first use and can be inspected or removed from the AI Model Storage tab.\n\n"
+                    "PROTOTYPE is the project family and catalog identity, not a statement of software maturity.\n\n"
+                    "GoFit // PROTOTYPE 0003 // BUILD 1.6.5")
+        ttk.Label(about,text=about_text,justify="left",wraplength=650).pack(anchor="nw")
+        ttk.Button(about,text="OPEN AI MODEL STORAGE",command=lambda:book.select(storage)).pack(anchor="w",pady=(14,0))
+        refresh_models(); book.select(initial_tab)
 
     def control(self,parent,name,lo,hi,value,suffix,step):
         top=ttk.Frame(parent); top.pack(fill="x",pady=(6,0)); ttk.Label(top,text=name).pack(side="left")
@@ -407,7 +631,11 @@ class GoFit(tk.Tk):
         self._sync_tool_scrollregion()
     def update_edit_status(self):
         if not hasattr(self,"edit_status"):return
-        if self.glyph_enabled.get() and getattr(self,"mask_layers",None):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():
+            mode=self.mask_repair_mode.get().upper() if hasattr(self,"mask_repair_mode") else "REPAIR"
+            self.edit_status.set(f"EDITING: AI MASK // {mode}")
+            self.control_status.set("Left-drag Paint · Alt Reverse · Wheel Brush · Shift+Wheel Fine · Ctrl+Wheel Zoom · Middle / Space+drag Pan · Right-drag Rotate Tip")
+        elif self.glyph_enabled.get() and getattr(self,"mask_layers",None):
             name=self.mask_layers[self.active_layer].get("name",f"Mask {self.active_layer+1:02d}") if self.active_layer<len(self.mask_layers) else f"Mask {self.active_layer+1:02d}"
             self.edit_status.set(f"EDITING: {name.upper()}"); self.control_status.set("Left-drag Move · Shift Axis-lock · Wheel Scale · Right-drag Rotate · Alt = Image")
         else:
@@ -496,6 +724,12 @@ class GoFit(tk.Tk):
         style.configure("TFrame",background=panel)
         style.configure("TLabel",background=panel,foreground=fg)
         style.configure("Title.TLabel",background=panel,foreground=mint,font=("Consolas",17,"bold"))
+        style.configure("TNotebook",background=panel,bordercolor=mint)
+        style.configure("TNotebook.Tab",background=section,foreground=fg,padding=(10,6))
+        style.map("TNotebook.Tab",background=[("selected",salmon),("active",mint)],foreground=[("selected",black),("active",black)])
+        style.configure("Treeview",background=field,fieldbackground=field,foreground=fg,rowheight=24,bordercolor=mint)
+        style.map("Treeview",background=[("selected",salmon_hot)],foreground=[("selected",black)])
+        style.configure("Treeview.Heading",background=section,foreground=mint,font=("Consolas",9,"bold"))
         style.configure("Hint.TLabel",background=panel,foreground=muted,font=("Consolas",8))
         style.configure("Status.TLabel",background=panel,foreground=salmon,font=("Consolas",9,"bold"))
         style.configure("Tech.TLabel",background=panel,foreground=mint,font=("Consolas",8))
@@ -712,7 +946,18 @@ class GoFit(tk.Tk):
             self.source_original = self.source.copy()
 
         model = self._selected_rembg_model()
+        if not self._selected_model_is_downloaded():
+            proceed=messagebox.askyesno(
+                APP_NAME,
+                f"The AI model '{model}' is not currently stored on this computer.\n\n"
+                "GoFit will download a separate model file before subject isolation begins. "
+                "Some models are large and may require substantial disk space.\n\n"
+                "You can inspect or remove downloaded models later from ? HELP > AI MODEL STORAGE.\n\n"
+                "Download and continue?"
+            )
+            if not proceed:return
         refine = self.isolation_refine.get()
+        clean = self.isolation_clean.get()
         decon = self.isolation_decontaminate.get()
         self.isolation_running = True
         self.isolate_btn.configure(state="disabled")
@@ -727,7 +972,7 @@ class GoFit(tk.Tk):
                     session = new_session(model)
                     self.rembg_sessions[model] = session
 
-                kwargs = {"session": session, "alpha_matting": refine}
+                kwargs = {"session": session, "alpha_matting": refine, "post_process_mask": clean}
                 if decon:
                     kwargs["color_decontamination"] = True
 
@@ -736,7 +981,9 @@ class GoFit(tk.Tk):
                 except TypeError:
                     # Compatibility fallback for rembg releases without this keyword.
                     kwargs.pop("color_decontamination", None)
-                    result = remove(base, **kwargs)
+                    try:result = remove(base, **kwargs)
+                    except TypeError:
+                        kwargs.pop("post_process_mask", None); result = remove(base, **kwargs)
 
                 if not isinstance(result, Image.Image):
                     result = Image.open(result)
@@ -756,10 +1003,209 @@ class GoFit(tk.Tk):
             return
 
         self.source = result
+        self.ai_subject_mask = result.getchannel("A").copy()
+        self.ai_subject_mask_original = self.ai_subject_mask.copy(); self.mask_repair_undo.clear(); self.mask_repair_redo.clear()
         self.update_tech_status()
         self.schedule_preview(0)
         self.refresh_isolation_status()
         self.show_transform_hud("SUBJECT ISOLATED // ALPHA ACTIVE", 1100)
+
+    def _repair_zoom_text(self):
+        if hasattr(self,"repair_zoom_label"):self.repair_zoom_label.set(f"{self.repair_view_zoom*100:.0f}%")
+
+    def repair_view_fit(self):
+        self.repair_view_zoom=1.0; self.repair_view_pan=[0.0,0.0]; self._repair_zoom_text(); self.schedule_preview(0)
+
+    def repair_zoom_button(self,factor):
+        if not self.mask_repair_enabled.get():return
+        self._repair_change_zoom(factor,None,None)
+
+    def _repair_change_zoom(self,factor,mx=None,my=None):
+        old=max(.25,min(16.0,self.repair_view_zoom)); new=max(.25,min(16.0,old*factor))
+        if abs(new-old)<1e-9:return "break"
+        rect=getattr(self,"_repair_image_rect",None); preview=getattr(self,"_preview_rect",None)
+        if mx is None or my is None:
+            if rect:mx=(rect[0]+rect[2])/2; my=(rect[1]+rect[3])/2
+            elif preview:mx=(preview[0]+preview[2])/2; my=(preview[1]+preview[3])/2
+        if rect and preview and mx is not None:
+            rw=max(1,rect[2]-rect[0]); rh=max(1,rect[3]-rect[1])
+            u=(mx-rect[0])/rw; v=(my-rect[1])/rh
+            nw=rw*(new/old); nh=rh*(new/old)
+            desired_l=mx-u*nw; desired_t=my-v*nh
+            pw=preview[2]-preview[0]; ph=preview[3]-preview[1]
+            self.repair_view_pan[0]=desired_l-(preview[0]+(pw-nw)/2)
+            self.repair_view_pan[1]=desired_t-(preview[1]+(ph-nh)/2)
+        self.repair_view_zoom=new; self._repair_zoom_text(); self.schedule_preview(0); return "break"
+
+    def repair_view_wheel(self,event):
+        return self._repair_change_zoom(1.18 if event.delta>0 else 1/1.18,event.x,event.y)
+
+    def repair_pan_start(self,event):
+        if not self.mask_repair_enabled.get():return
+        self._repair_pan_last=(event.x,event.y); self.canvas.configure(cursor="fleur"); return "break"
+
+    def repair_pan_move(self,event):
+        if not self.mask_repair_enabled.get() or self._repair_pan_last is None:return "break"
+        dx=event.x-self._repair_pan_last[0]; dy=event.y-self._repair_pan_last[1]; self._repair_pan_last=(event.x,event.y)
+        self.repair_view_pan[0]+=dx; self.repair_view_pan[1]+=dy; self._repair_cursor=(event.x,event.y); self.schedule_preview(0); return "break"
+
+    def repair_pan_end(self,event):
+        self._repair_pan_last=None; self.canvas.configure(cursor=""); return "break"
+
+    def repair_space_press(self,event):
+        if self.mask_repair_enabled.get():self._repair_space_down=True; self.canvas.configure(cursor="fleur"); return "break"
+
+    def repair_space_release(self,event):
+        self._repair_space_down=False; self._repair_pan_last=None; self.canvas.configure(cursor=""); return "break"
+
+    def toggle_mask_repair(self):
+        if self.mask_repair_enabled.get() and not self._require_subject_mask():
+            self.mask_repair_enabled.set(False); return
+        self._repair_last=None; self._repair_cursor=None
+        self._repair_zoom_text(); self.schedule_preview(0); self.update_edit_status()
+
+    def _repair_source_point(self,event):
+        # Repair coordinates must use the displayed source-image rectangle, not
+        # the complete output canvas. This keeps cursor and paint aligned when
+        # the source is letterboxed by ImageOps.contain().
+        rect=getattr(self,"_repair_image_rect",None)
+        if not rect or self.ai_subject_mask is None:return None
+        l,t,r,b=rect
+        if not (l<=event.x<=r and t<=event.y<=b):return None
+        w,h=self.ai_subject_mask.size
+        return ((event.x-l)/max(1,r-l)*w,(event.y-t)/max(1,b-t)*h)
+
+    def _repair_stamp(self,size,shape,hardness,angle):
+        d=max(1,int(round(size))); pad=max(4,int(d*.35)); side=d+pad*2
+        hard=Image.new("L",(side,side),0); draw=ImageDraw.Draw(hard); box=(pad,pad,pad+d-1,pad+d-1)
+        if shape=="Square":draw.rectangle(box,fill=255)
+        elif shape in ("Curve In","Curve Out"):
+            draw.ellipse(box,fill=255)
+            offset=max(1,int(d*.42)); cut=(pad+offset,pad,pad+d-1+offset,pad+d-1)
+            ImageDraw.Draw(hard).ellipse(cut,fill=0)
+            if shape=="Curve Out":hard=ImageOps.mirror(hard)
+        else:draw.ellipse(box,fill=255)
+        softness=(100-max(0,min(100,hardness)))/100
+        if softness>0:hard=hard.filter(ImageFilter.GaussianBlur(max(.5,d*.22*softness)))
+        if abs(angle)>.01:hard=hard.rotate(angle,expand=True,resample=Image.Resampling.BICUBIC)
+        return hard
+
+    def _repair_stamp_cached(self,size,shape,hardness,angle,strength):
+        key=(int(round(size)),shape,int(round(hardness)),int(round(angle)),int(round(strength)))
+        stamp=self._repair_stamp_cache.get(key)
+        if stamp is None:
+            stamp=self._repair_stamp(size,shape,hardness,angle)
+            if strength<100:stamp=stamp.point(lambda v:int(v*max(.01,min(1,strength/100))))
+            self._repair_stamp_cache={key:stamp}
+        return stamp
+
+    def _schedule_repair_preview(self,delay=18):
+        # Painting can generate dozens of mouse events per second. Coalesce them
+        # into one display refresh instead of rebuilding the whole preview after every stamp.
+        if self._repair_preview_job:
+            try:self.after_cancel(self._repair_preview_job)
+            except Exception:pass
+        self._repair_preview_job=self.after(delay,self._flush_repair_preview)
+
+    def _flush_repair_preview(self):
+        self._repair_preview_job=None
+        if self.source_original is not None and self.ai_subject_mask is not None:
+            # Update source alpha once per display frame, not once per stamp.
+            base=self.source_original.copy().convert("RGBA"); base.putalpha(self.ai_subject_mask); self.source=base
+        self.schedule_preview(0)
+
+    def _paint_repair_segment(self,p1,p2,reverse=False):
+        if self.ai_subject_mask is None:return
+        import math
+        size=max(1,self.mask_repair_size.get()); distance=math.hypot(p2[0]-p1[0],p2[1]-p1[1]); step=max(1,size*.22); count=max(1,int(distance/step)+1)
+        stamp=self._repair_stamp_cached(size,self.mask_repair_shape.get(),self.mask_repair_hardness.get(),self.mask_repair_angle.get(),self.mask_repair_strength.get())
+        mode=self.mask_repair_mode.get()
+        if reverse:mode="Restore" if mode=="Erase" else "Erase"
+        mw,mh=self.ai_subject_mask.size
+        for i in range(count+1):
+            q=i/max(1,count); x=p1[0]+(p2[0]-p1[0])*q; y=p1[1]+(p2[1]-p1[1])*q
+            px=int(x-stamp.width/2); py=int(y-stamp.height/2)
+            # Edit only the region touched by the brush. The old version allocated
+            # a full source-size grayscale image for every individual stamp.
+            x0=max(0,px); y0=max(0,py); x1=min(mw,px+stamp.width); y1=min(mh,py+stamp.height)
+            if x1<=x0 or y1<=y0:continue
+            sx0=x0-px; sy0=y0-py; sx1=sx0+(x1-x0); sy1=sy0+(y1-y0)
+            brush=stamp.crop((sx0,sy0,sx1,sy1)); region=self.ai_subject_mask.crop((x0,y0,x1,y1))
+            region=ImageChops.subtract(region,brush) if mode=="Erase" else ImageChops.lighter(region,brush)
+            self.ai_subject_mask.paste(region,(x0,y0))
+        self._schedule_repair_preview()
+
+    def repair_drag_start(self,event):
+        self._repair_cursor=(event.x,event.y)
+        if self._repair_space_down:return self.repair_pan_start(event)
+        pt=self._repair_source_point(event)
+        if pt is None:return "break"
+        self.mask_repair_undo.append(self.ai_subject_mask.copy()); self.mask_repair_undo=self.mask_repair_undo[-50:]; self.mask_repair_redo.clear(); self._repair_last=pt
+        self._paint_repair_segment(pt,pt,bool(event.state & 0x0008)); return "break"
+
+    def repair_drag_move(self,event):
+        self._repair_cursor=(event.x,event.y)
+        if self._repair_space_down:return self.repair_pan_move(event)
+        pt=self._repair_source_point(event)
+        if pt is None or self._repair_last is None:
+            self.draw_canvas_overlays(); return "break"
+        self._paint_repair_segment(self._repair_last,pt,bool(event.state & 0x0008)); self._repair_last=pt
+        self.draw_canvas_overlays(); return "break"
+
+    def repair_drag_end(self,event):
+        if self._repair_space_down:return self.repair_pan_end(event)
+        self._repair_last=None
+        if self._repair_preview_job:
+            try:self.after_cancel(self._repair_preview_job)
+            except Exception:pass
+            self._repair_preview_job=None
+        self._flush_repair_preview(); return "break"
+
+    def repair_motion(self,event):
+        if not self.mask_repair_enabled.get():return
+        self._repair_cursor=(event.x,event.y); self.draw_canvas_overlays()
+
+    def repair_wheel(self,event,fine=False):
+        current=self.mask_repair_size.get(); direction=1 if event.delta>0 else -1
+        delta=1 if fine else max(2,round(current*.08)); value=max(1,min(4000,current+direction*delta))
+        self.mask_repair_size.set(value); self._sync_display(self.mask_repair_size); self.draw_canvas_overlays(); return "break"
+
+    def repair_rotate_start(self,event):self._repair_rotate_x=event.x; return "break"
+    def repair_rotate_move(self,event):
+        if getattr(self,"_repair_rotate_x",None) is None:return "break"
+        self.mask_repair_angle.set(max(-180,min(180,self.mask_repair_angle.get()+(event.x-self._repair_rotate_x)*.6))); self._repair_rotate_x=event.x; self._sync_display(self.mask_repair_angle); self.draw_canvas_overlays(); return "break"
+    def repair_rotate_end(self,event):self._repair_rotate_x=None; return "break"
+
+    def undo_mask_repair(self):
+        if not self.mask_repair_undo or self.ai_subject_mask is None:return
+        self.mask_repair_redo.append(self.ai_subject_mask.copy()); self.ai_subject_mask=self.mask_repair_undo.pop(); self.apply_subject_mask(); self.schedule_preview(0)
+    def redo_mask_repair(self):
+        if not self.mask_repair_redo or self.ai_subject_mask is None:return
+        self.mask_repair_undo.append(self.ai_subject_mask.copy()); self.ai_subject_mask=self.mask_repair_redo.pop(); self.apply_subject_mask(); self.schedule_preview(0)
+    def reset_ai_mask(self):
+        if self.ai_subject_mask_original is None:return
+        self.mask_repair_undo.append(self.ai_subject_mask.copy()); self.ai_subject_mask=self.ai_subject_mask_original.copy(); self.mask_repair_redo.clear(); self.apply_subject_mask(); self.schedule_preview(0)
+
+    def _require_subject_mask(self):
+        if self.ai_subject_mask is not None:return True
+        messagebox.showinfo(APP_NAME,"Run ISOLATE SUBJECT first to generate an AI subject mask."); return False
+
+    def apply_subject_mask(self):
+        if not self._require_subject_mask() or self.source_original is None:return
+        base=self.source_original.copy().convert("RGBA"); base.putalpha(self.ai_subject_mask.resize(base.size,Image.Resampling.LANCZOS)); self.source=base
+        self.update_tech_status(); self.schedule_preview(0); self.refresh_isolation_status(); self.show_transform_hud("AI MASK // SUBJECT",900)
+
+    def apply_background_mask(self):
+        if not self._require_subject_mask() or self.source_original is None:return
+        base=self.source_original.copy().convert("RGBA"); base.putalpha(ImageOps.invert(self.ai_subject_mask.resize(base.size,Image.Resampling.LANCZOS))); self.source=base
+        self.update_tech_status(); self.schedule_preview(0); self.refresh_isolation_status(); self.show_transform_hud("AI MASK // BACKGROUND",900)
+
+    def export_subject_mask(self):
+        if not self._require_subject_mask():return
+        p=filedialog.asksaveasfilename(defaultextension=".png",filetypes=[("PNG","*.png")],initialfile="gofit-subject-mask.png")
+        if p:
+            try:self.ai_subject_mask.save(p,"PNG"); messagebox.showinfo(APP_NAME,f"Mask saved:\n{p}")
+            except Exception as exc:messagebox.showerror(APP_NAME,f"Could not save mask:\n{exc}")
 
     def restore_original_source(self):
         if self.source_original is None:return
@@ -1205,11 +1651,13 @@ class GoFit(tk.Tk):
         var.set(v); self._sync_display(var)
 
     def rotate_drag_start(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_rotate_start(event)
         if not self.source:return "break"
         if not self.glyph_enabled.get():return self.image_rotate_drag_start(event)
         self._rotate_drag_last=event.x; return "break"
 
     def rotate_drag_move(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_rotate_move(event)
         if not self.glyph_enabled.get():return self.image_rotate_drag_move(event)
         if self._rotate_drag_last is None:return "break"
         dx=event.x-self._rotate_drag_last; self._rotate_drag_last=event.x; self._rotate_value_from_drag(self.rotation,dx)
@@ -1217,6 +1665,7 @@ class GoFit(tk.Tk):
         self.show_transform_hud(f"ROTATE MASK // {self.rotation.get():+.0f}°"); self.schedule_preview(12); return "break"
 
     def rotate_drag_end(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_rotate_end(event)
         if not self.glyph_enabled.get():return self.image_rotate_drag_end(event)
         self._rotate_drag_last=None; self.checkpoint(); return "break"
 
@@ -1311,6 +1760,7 @@ class GoFit(tk.Tk):
         self.schedule_preview(0); self.checkpoint()
 
     def image_mouse_wheel(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_view_wheel(event)
         if not self.source:return "break"
         step=5 if event.delta>0 else -5; self.image_zoom.set(max(10,min(500,self.image_zoom.get()+step))); self._sync_display(self.image_zoom); self.schedule_preview(12); self.after_idle(self.checkpoint); return "break"
 
@@ -1335,6 +1785,7 @@ class GoFit(tk.Tk):
         self._image_drag_last=None; self._image_drag_origin=None; self._image_drag_axis=None; self._axis_guide=None; self._snap_guide=None; self.update_edit_status(); self.draw_canvas_overlays(); self.checkpoint(); return "break"
 
     def mouse_wheel(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_wheel(event,False)
         if not self.source:return "break"
         if not self.glyph_enabled.get():return self.image_mouse_wheel(event)
         step = 10 if event.delta > 0 else -10
@@ -1342,6 +1793,7 @@ class GoFit(tk.Tk):
         self._sync_display(self.size); self.schedule_preview(12); self.after_idle(self.checkpoint); return "break"
 
     def shift_mouse_wheel(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_wheel(event,True)
         if not self.source:return "break"
         if not self.glyph_enabled.get():return self.image_shift_mouse_wheel(event)
         step = 2 if event.delta > 0 else -2
@@ -1384,6 +1836,7 @@ class GoFit(tk.Tk):
         return dx,dy
 
     def drag_start(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_drag_start(event)
         if not self.source or not self._preview_rect:return
         if not self.glyph_enabled.get():
             self._image_drag_last=(event.x,event.y); self._image_drag_origin=(event.x,event.y); self._image_drag_axis=None; return "break"
@@ -1392,6 +1845,7 @@ class GoFit(tk.Tk):
             self._drag_last=(event.x,event.y); self._drag_origin=(event.x,event.y); self._drag_axis=None
 
     def drag_move(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_drag_move(event)
         if not self.glyph_enabled.get():return self.image_drag_move(event)
         if not self._drag_last or not self._preview_rect:return
         l,t,r,b=self._preview_rect; pw=max(1,r-l); ph=max(1,b-t)
@@ -1405,6 +1859,7 @@ class GoFit(tk.Tk):
         self.schedule_preview(12)
 
     def drag_end(self,event):
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get():return self.repair_drag_end(event)
         if not self.glyph_enabled.get():return self.image_drag_end(event)
         self._drag_last=None; self._drag_origin=None; self._drag_axis=None; self._axis_guide=None; self._snap_guide=None; self.update_edit_status(); self.draw_canvas_overlays(); self.checkpoint()
 
@@ -1452,6 +1907,19 @@ class GoFit(tk.Tk):
             x,y=self._snap_guide
             if x is not None:self.canvas.create_line(x,t,x,b,fill="#ff9b8f",width=2,tags="gofit_overlay")
             if y is not None:self.canvas.create_line(l,y,r,y,fill="#ff9b8f",width=2,tags="gofit_overlay")
+        if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get() and self._repair_cursor and self.ai_subject_mask is not None:
+            x,y=self._repair_cursor; rect=getattr(self,"_repair_image_rect",None)
+            if rect:
+                scale=(rect[2]-rect[0])/max(1,self.ai_subject_mask.width)
+                source_size=max(1,self.mask_repair_size.get())
+                stamp=self._repair_stamp(source_size,self.mask_repair_shape.get(),self.mask_repair_hardness.get(),self.mask_repair_angle.get())
+                target=(max(2,int(stamp.width*scale)),max(2,int(stamp.height*scale)))
+                stamp=stamp.resize(target,Image.Resampling.LANCZOS)
+                edge=stamp.filter(ImageFilter.FIND_EDGES).point(lambda v:255 if v>12 else 0)
+                color=(98,230,200,255) if self.mask_repair_mode.get()=="Restore" else (255,155,143,255)
+                rgba=Image.new("RGBA",stamp.size,color); rgba.putalpha(edge)
+                self._repair_cursor_photo=ImageTk.PhotoImage(rgba)
+                self.canvas.create_image(x,y,image=self._repair_cursor_photo,anchor="center",tags="gofit_overlay")
         if self._hud_text:
             self.canvas.create_text(l+12,t+12,anchor="nw",text=self._hud_text,fill="#ff9b8f",font=("Consolas",10,"bold"),tags="gofit_overlay")
 
@@ -1474,10 +1942,32 @@ class GoFit(tk.Tk):
         self._preview_job=None
         if not self.source:return
         try:
-            ps=self.preview_size(); img=self.compose(ps,False); self.preview_photo=ImageTk.PhotoImage(img)
+            ps=self.preview_size()
+            if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get() and self.ai_subject_mask is not None and self.source_original is not None:
+                fit=ImageOps.contain(self.source_original,ps,Image.Resampling.LANCZOS).convert("RGBA")
+                zoom=max(.25,min(16.0,self.repair_view_zoom)); iw=max(1,int(fit.width*zoom)); ih=max(1,int(fit.height*zoom))
+                # Zoom the fitted repair view. Resizing the full-resolution source directly made
+                # 100% effectively equal to source resolution and broke the viewport scale.
+                base=fit.resize((iw,ih),Image.Resampling.LANCZOS)
+                canvas=Image.new("RGBA",ps,(7,10,16,255)); x=int((ps[0]-iw)/2+self.repair_view_pan[0]); y=int((ps[1]-ih)/2+self.repair_view_pan[1]); mask=self.ai_subject_mask.resize((iw,ih),Image.Resampling.LANCZOS)
+                self._repair_image_offset=(x,y,iw,ih)
+                mode=self.mask_repair_view.get()
+                if mode=="Mask":
+                    mcanvas=Image.new("L",ps,0); mcanvas.paste(mask,(x,y)); img=Image.merge("RGBA",(mcanvas,mcanvas,mcanvas,Image.new("L",ps,255)))
+                else:
+                    canvas.alpha_composite(base,(x,y)); img=canvas
+                    if mode=="Overlay":
+                        removed=ImageOps.invert(mask); color=Image.new("RGBA",base.size,(255,80,95,150)); overlay=Image.new("RGBA",ps,(0,0,0,0)); overlay.paste(color,(x,y),removed); img.alpha_composite(overlay)
+            else:img=self.compose(ps,False)
+            self.preview_photo=ImageTk.PhotoImage(img)
             self.canvas.delete("all"); cx=self.canvas.winfo_width()/2; cy=self.canvas.winfo_height()/2
             self.canvas.create_image(cx,cy,image=self.preview_photo,anchor="center")
             self._preview_rect=(cx-ps[0]/2,cy-ps[1]/2,cx+ps[0]/2,cy+ps[1]/2)
+            if getattr(self,"mask_repair_enabled",None) and self.mask_repair_enabled.get() and hasattr(self,"_repair_image_offset"):
+                ox,oy,iw,ih=self._repair_image_offset
+                left=cx-ps[0]/2+ox; top=cy-ps[1]/2+oy
+                self._repair_image_rect=(left,top,left+iw,top+ih)
+            else:self._repair_image_rect=None
             self.draw_canvas_overlays()
         except Exception as e:
             self.canvas.delete("all"); self.canvas.create_text(20,20,anchor="nw",fill="#ff8080",text=f"Preview error: {e}")

@@ -1,5 +1,14 @@
+# Virtual environments
 .buildenv/
-_archive/
 .venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# PyInstaller output
 build/
 dist/
+
+# Local archive
+_archive/
