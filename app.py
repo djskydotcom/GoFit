@@ -4,11 +4,16 @@ import threading
 import sys
 import shutil
 import subprocess
+import copy
+import json
+import base64
+import io
 import tkinter as tk
 from tkinter import ttk, filedialog, colorchooser, messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageFont, ImageOps, ImageChops, ImageFilter
 
-APP_NAME = "GoFit // PROTOTYPE 0003 // BUILD 1.6.6"
+BUILD_VERSION = "1.7"
+APP_NAME = f"GoFit // PROTOTYPE 0003 // BUILD {BUILD_VERSION}"
 PRESETS = {"16:9": (1600, 900), "9:16": (900, 1600), "1:1": (1200, 1200), "4:5": (1200, 1500)}
 
 class GoFit(tk.Tk):
@@ -96,7 +101,7 @@ class GoFit(tk.Tk):
         title_actions=ttk.Frame(title); title_actions.pack(side="right")
         ttk.Button(title_actions,text="?",width=3,command=self.open_help_center).pack(side="left",padx=(0,5))
         ttk.Checkbutton(title_actions,text="DARK",variable=self.dark_mode,command=self.apply_theme).pack(side="left")
-        ttk.Label(panel,text="PROTOTYPE 0003 // 試作計画 0003 // DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程 // BUILD 1.6.6").pack(anchor="w",pady=(0,12))
+        ttk.Label(panel,text=f"PROTOTYPE 0003 // 試作計画 0003 // DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程 // BUILD {BUILD_VERSION}").pack(anchor="w",pady=(0,12))
         ttk.Button(panel,text="Open image",command=self.open_image).pack(fill="x")
         # Compact command deck // 操作系
         cmd1=ttk.Frame(panel); cmd1.pack(fill="x",pady=(6,2))
@@ -108,6 +113,9 @@ class GoFit(tk.Tk):
         cmd2=ttk.Frame(panel); cmd2.pack(fill="x",pady=(2,8))
         ttk.Button(cmd2,text="▣  SAVE",command=self.save_png).pack(side="left",fill="x",expand=True,padx=(0,2))
         ttk.Button(cmd2,text="▣+  SAVE AS",command=self.export_png).pack(side="left",fill="x",expand=True,padx=(2,0))
+        cmd3=ttk.Frame(panel); cmd3.pack(fill="x",pady=(0,8))
+        ttk.Button(cmd3,text="▤  SAVE PROJECT",command=self.save_project).pack(side="left",fill="x",expand=True,padx=(0,2))
+        ttk.Button(cmd3,text="▤  OPEN PROJECT",command=self.open_project).pack(side="left",fill="x",expand=True,padx=(2,0))
         ttk.Separator(panel).pack(fill="x",pady=10)
         imagehead=ttk.Frame(panel); imagehead.pack(fill="x")
         ttk.Label(imagehead,text="Image transform",font=("Segoe UI",10,"bold")).pack(side="left")
@@ -291,11 +299,16 @@ class GoFit(tk.Tk):
         ttk.Separator(panel).pack(fill="x",pady=14)
         self.canvas=tk.Canvas(viewer,bg="#111318",highlightthickness=0); self.canvas.grid(row=0,column=0,sticky="nsew")
         statusbar=ttk.Frame(viewer,padding=(6,4)); statusbar.grid(row=1,column=0,sticky="ew")
+        statusbar.columnconfigure(1,weight=1)
         self.edit_status=tk.StringVar(value="EDITING: IMAGE")
-        ttk.Label(statusbar,textvariable=self.edit_status,style="Status.TLabel").pack(side="left")
-        self.control_status=tk.StringVar(value="Left-drag Move · Shift Axis-lock · Wheel Zoom · Right-drag Rotate · Ctrl+right Perspective · Ctrl+Alt+right 3D Turn")
-        ttk.Label(statusbar,textvariable=self.control_status,style="Hint.TLabel").pack(side="right")
-        techrow=ttk.Frame(statusbar); techrow.pack(side="bottom",fill="x",pady=(2,0))
+        ttk.Label(statusbar,textvariable=self.edit_status,style="Status.TLabel").grid(row=0,column=0,sticky="w",padx=(0,14))
+        self.control_status=tk.StringVar(value="")
+        self.shortcut_menu=tk.Menu(statusbar,tearoff=False,font=("Consolas",9,"normal"))
+        shortcut_button=ttk.Menubutton(statusbar,text="SHORTCUTS")
+        shortcut_button.configure(menu=self.shortcut_menu)
+        shortcut_button.grid(row=0,column=2,sticky="e")
+        self.refresh_shortcut_menu()
+        techrow=ttk.Frame(statusbar); techrow.grid(row=0,column=1,sticky="ew")
         ttk.Label(techrow,text="SOURCE:",style="Tech.TLabel").pack(side="left")
         self.source_name_status=tk.StringVar(value="—")
         self.source_name_label=ttk.Label(techrow,textvariable=self.source_name_status,style="SourceLink.TLabel",cursor="hand2"); self.source_name_label.pack(side="left",padx=(4,0))
@@ -338,9 +351,6 @@ class GoFit(tk.Tk):
         self.canvas.bind("<Alt-ButtonPress-1>", self.image_drag_start)
         self.canvas.bind("<Alt-B1-Motion>", self.image_drag_move)
         self.canvas.bind("<Alt-ButtonRelease-1>", self.image_drag_end)
-        # Wheel controls work anywhere over the preview surface, not only the rendered image rectangle.
-        self.canvas.bind("<Enter>", self._preview_wheel_enter)
-        self.canvas.bind("<Leave>", self._preview_wheel_leave)
         self.canvas.focus_set()
         self._drag_last = None
         self._rotate_drag_last = None
@@ -363,7 +373,7 @@ class GoFit(tk.Tk):
         w,h=520,330; sw=splash.winfo_screenwidth(); sh=splash.winfo_screenheight(); splash.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
         cv=tk.Canvas(splash,width=w,height=h,bg="#0c1017",highlightthickness=0); cv.pack(fill="both",expand=True); self._splash_canvas=cv
         cv.create_text(260,42,text="GoFit // ゴーフィット",fill="#62e6c8",font=("Consolas",20,"bold"))
-        cv.create_text(260,70,text="PROTOTYPE 0003 // BUILD 1.6.6",fill="#ff9b8f",font=("Consolas",9,"bold"))
+        cv.create_text(260,70,text=f"PROTOTYPE 0003 // BUILD {BUILD_VERSION}",fill="#ff9b8f",font=("Consolas",9,"bold"))
         self._splash_outer=(125,105,395,235); cv.create_rectangle(*self._splash_outer,outline="#62e6c8",width=2)
         self._splash_fill=cv.create_rectangle(255,165,265,175,fill="#62e6c8",outline="")
         art=self._load_help_art((76,76)) if hasattr(self,"_load_help_art") else None
@@ -396,8 +406,10 @@ class GoFit(tk.Tk):
         except Exception:pass
         try:
             if os.path.exists(png):
-                icon=Image.open(png).convert("RGBA"); icon.thumbnail((64,64),Image.Resampling.LANCZOS)
-                self._app_icon_photo=ImageTk.PhotoImage(icon); window.iconphoto(True,self._app_icon_photo)
+                with Image.open(png) as icon_file:
+                    icon=icon_file.convert("RGBA")
+                    icon.thumbnail((64,64),Image.Resampling.LANCZOS)
+                    self._app_icon_photo=ImageTk.PhotoImage(icon); window.iconphoto(True,self._app_icon_photo)
         except Exception:pass
 
     def resource_path(self, name):
@@ -458,14 +470,52 @@ class GoFit(tk.Tk):
     def _copy_text(self,text):
         self.clipboard_clear(); self.clipboard_append(text); self.update()
 
+    def refresh_shortcut_menu(self):
+        if not hasattr(self,"shortcut_menu"):return
+        menu=self.shortcut_menu
+        menu.delete(0,"end")
+        menu.add_command(label="CANVAS",state="disabled")
+        menu.add_command(label="Left-drag       Move image or mask")
+        menu.add_command(label="Mouse wheel     Scale image or mask")
+        menu.add_command(label="Right-drag      Rotate image or mask")
+        menu.add_command(label="Alt + drag      Move source image")
+        menu.add_command(label="Ctrl + wheel    Zoom source image")
+        menu.add_command(label="Ctrl + Shift + wheel  Rotate source image")
+        menu.add_command(label="Ctrl + right-drag       Perspective")
+        menu.add_command(label="Ctrl + Alt + right-drag 3D turn")
+        menu.add_separator()
+        menu.add_command(label="PROJECT + HISTORY",state="disabled")
+        menu.add_command(label="Ctrl+Z          Undo")
+        menu.add_command(label="Ctrl+Y          Redo")
+        menu.add_command(label="Ctrl+D          Duplicate mask layer")
+        menu.add_command(label="Delete          Delete mask layer")
+        menu.add_command(label="Arrow keys      Nudge image or mask")
+        menu.add_command(label="Shift + arrows  Nudge 10 units")
+        menu.add_command(label="R               Reset mask controls")
+        menu.add_command(label="0               Reset image transform")
+        menu.add_separator()
+        menu.add_command(label="MASK REPAIR",state="disabled")
+        menu.add_command(label="Left-drag       Paint repair mask")
+        menu.add_command(label="Alt + drag      Reverse erase / restore")
+        menu.add_command(label="Wheel           Brush size")
+        menu.add_command(label="Shift + wheel   Fine brush size")
+        menu.add_command(label="Ctrl + wheel    Repair view zoom")
+        menu.add_command(label="Middle-drag     Pan repair view")
+        menu.add_command(label="Shift-drag      Pan repair view")
+        menu.add_command(label="Space + drag    Pan repair view")
+        menu.add_command(label="Right-drag      Rotate brush tip")
+        menu.add_separator()
+        menu.add_command(label="Open Help Center",command=self.open_help_center)
+
     def _load_help_art(self,size=(190,190)):
         path=self.resource_path("GoFit.png")
         if not os.path.exists(path):
             path=self.resource_path("gofit.jpg")
         if not os.path.exists(path):return None
         try:
-            im=Image.open(path).convert("RGBA"); im.thumbnail(size,Image.Resampling.LANCZOS)
-            return ImageTk.PhotoImage(im)
+            with Image.open(path) as image_file:
+                im=image_file.convert("RGBA"); im.thumbnail(size,Image.Resampling.LANCZOS)
+                return ImageTk.PhotoImage(im)
         except Exception:return None
 
     def open_help_center(self,initial_tab=0):
@@ -476,7 +526,7 @@ class GoFit(tk.Tk):
         if self._help_art_photo:ttk.Label(head,image=self._help_art_photo).pack(side="left",padx=(0,14))
         ht=ttk.Frame(head); ht.pack(side="left",fill="both",expand=True)
         ttk.Label(ht,text="GoFit // ゴーフィット",style="Title.TLabel").pack(anchor="w")
-        ttk.Label(ht,text="PROTOTYPE 0003 // BUILD 1.6.6",style="Status.TLabel").pack(anchor="w",pady=(3,8))
+        ttk.Label(ht,text=f"PROTOTYPE 0003 // BUILD {BUILD_VERSION}",style="Status.TLabel").pack(anchor="w",pady=(3,8))
         ttk.Label(ht,text="Fit the image. Break the rectangle.",style="Hint.TLabel").pack(anchor="w")
         book=ttk.Notebook(outer); book.pack(fill="both",expand=True)
         quick=ttk.Frame(book,padding=14); storage=ttk.Frame(book,padding=14); about=ttk.Frame(book,padding=14)
@@ -488,6 +538,7 @@ class GoFit(tk.Tk):
                     "Shift   Axis lock while dragging\n"
                     "Ctrl + right-drag   Perspective\n"
                     "Ctrl + Alt + right-drag   3D turn\n\n"
+                    "The SHORTCUTS menu in the bottom status bar lists all canvas, history, and mask-repair shortcuts.\n\n"
                     "KEYBOARD\n\n"
                     "Ctrl+Z Undo   Ctrl+Y Redo   Ctrl+D Duplicate mask\n"
                     "Delete Remove mask   Arrow keys Nudge\n"
@@ -548,7 +599,7 @@ class GoFit(tk.Tk):
         about_text=("GoFit is a compact Windows image-composition utility built around fitting, moving, masking and escaping the ordinary rectangle.\n\n"
                     "Subject Isolation uses rembg and ONNX Runtime. Processing occurs locally. Model files are downloaded separately on first use and can be inspected or removed from the AI Model Storage tab.\n\n"
                     "PROTOTYPE is the project family and catalog identity, not a statement of software maturity.\n\n"
-                    "GoFit // PROTOTYPE 0003 // BUILD 1.6.6")
+                    f"GoFit // PROTOTYPE 0003 // BUILD {BUILD_VERSION}")
         ttk.Label(about,text=about_text,justify="left",wraplength=650).pack(anchor="nw")
         ttk.Button(about,text="OPEN AI MODEL STORAGE",command=lambda:book.select(storage)).pack(anchor="w",pady=(14,0))
         refresh_models(); book.select(initial_tab)
@@ -563,18 +614,6 @@ class GoFit(tk.Tk):
             except ValueError: pass
         ent.bind("<Return>",typed); ent.bind("<FocusOut>",typed); ent.bind("<<Increment>>",typed); ent.bind("<<Decrement>>",typed)
         var._display=sv; return var
-
-    def _preview_wheel_enter(self,event=None):
-        self.canvas.bind_all("<MouseWheel>", self.mouse_wheel)
-        self.canvas.bind_all("<Shift-MouseWheel>", self.shift_mouse_wheel)
-        self.canvas.bind_all("<Control-MouseWheel>", self.image_mouse_wheel)
-        self.canvas.bind_all("<Control-Shift-MouseWheel>", self.image_shift_mouse_wheel)
-
-    def _preview_wheel_leave(self,event=None):
-        self.canvas.unbind_all("<MouseWheel>")
-        self.canvas.unbind_all("<Shift-MouseWheel>")
-        self.canvas.unbind_all("<Control-MouseWheel>")
-        self.canvas.unbind_all("<Control-Shift-MouseWheel>")
 
     def _sync_tool_scrollregion(self,event=None):
         self.tool_canvas.configure(scrollregion=self.tool_canvas.bbox("all"))
@@ -783,6 +822,8 @@ class GoFit(tk.Tk):
         style.map("Warm.Vertical.TScrollbar",background=[("active",salmon_hot)],arrowcolor=[("active",black)],darkcolor=[("active",salmon_hot)],lightcolor=[("active",salmon_hot)])
         style.configure("TButton",background=section,foreground=fg,bordercolor=mint,lightcolor=mint,darkcolor=mint,padding=6)
         style.map("TButton",background=[("active",salmon_hot)],foreground=[("active",black)])
+        style.configure("TMenubutton",background=section,foreground=fg,arrowcolor="#ffffff" if dark else fg,bordercolor=mint,lightcolor=mint,darkcolor=mint,padding=(8,4))
+        style.map("TMenubutton",background=[("active",salmon_hot),("pressed",mint)],foreground=[("active",black),("pressed",black)],arrowcolor=[("active",black),("pressed",black)])
         style.configure("TCheckbutton",background=panel,foreground=fg,indicatorbackground=field,indicatorforeground=mint,padding=2)
         # Explicit disabled palette avoids Windows/clam painting disabled glyph controls as pale highlighted blocks.
         disabled_bg="#111722" if dark else "#d4c7b1"; disabled_fg="#596272" if dark else "#8a8072"
@@ -816,6 +857,16 @@ class GoFit(tk.Tk):
             self.layer_list.configure(bg=field,fg=fg,selectbackground=salmon_hot,selectforeground=black,highlightbackground=mint,highlightcolor=mint)
         if hasattr(self,"canvas"):
             self.canvas.configure(bg="#070a10" if dark else "#b8ad9a")
+        if hasattr(self,"shortcut_menu"):
+            self.shortcut_menu.configure(
+                background=panel,
+                foreground=fg,
+                activebackground=salmon_hot,
+                activeforeground="#000000",
+                disabledforeground=fg,
+                relief="flat",
+                borderwidth=1,
+            )
         if self.source:self.schedule_preview(0)
 
     def capture_mask_layer(self,name=None,combine=None):
@@ -907,7 +958,8 @@ class GoFit(tk.Tk):
         return (self.ratio.get() if hasattr(self,"ratio") else "16:9", self.bg, self.glyph, self.font_path,
                 round(self.size.get(),3),round(self.xpos.get(),3),round(self.ypos.get(),3),round(self.rotation.get(),3),
                 round(self.xstretch.get(),3),round(self.ystretch.get(),3),self.invert.get(),self.show_outline.get(),self.show_mask.get(),
-                self.bg_mode.get(),round(self.blur_radius.get(),2),round(self.bg_darkness.get(),2),round(self.bg_zoom.get(),2),self.glyph_enabled.get(),self.bg2,self.gradient_direction.get(),round(self.glyph_visibility.get(),2),round(self.border_width.get(),2),self.border_color,round(self.glyph_reveal.get(),2),self.reveal_direction.get(),self.border_style.get(),round(self.repeat_size.get(),2),round(self.repeat_spacing.get(),2),self.border_placement.get(),self.decoration_glyph.get(),self.foreground_mode.get(),self.copy_layout.get(),round(self.copy_count.get(),2),round(self.copy_columns.get(),2),round(self.copy_x_spacing.get(),2),round(self.copy_y_spacing.get(),2),round(self.copy_scale_step.get(),2),round(self.copy_rotation_step.get(),2),round(self.image_zoom.get(),2),round(self.image_x.get(),2),round(self.image_y.get(),2),round(self.image_rotation.get(),2),round(self.image_skew_x.get(),2),round(self.image_skew_y.get(),2),round(self.image_turn_x.get(),2),round(self.image_turn_y.get(),2),self.show_image_bounds.get())
+                self.bg_mode.get(),round(self.blur_radius.get(),2),round(self.bg_darkness.get(),2),round(self.bg_zoom.get(),2),self.glyph_enabled.get(),self.bg2,self.gradient_direction.get(),round(self.glyph_visibility.get(),2),round(self.border_width.get(),2),self.border_color,round(self.glyph_reveal.get(),2),self.reveal_direction.get(),self.border_style.get(),round(self.repeat_size.get(),2),round(self.repeat_spacing.get(),2),self.border_placement.get(),self.decoration_glyph.get(),self.foreground_mode.get(),self.copy_layout.get(),round(self.copy_count.get(),2),round(self.copy_columns.get(),2),round(self.copy_x_spacing.get(),2),round(self.copy_y_spacing.get(),2),round(self.copy_scale_step.get(),2),round(self.copy_rotation_step.get(),2),round(self.image_zoom.get(),2),round(self.image_x.get(),2),round(self.image_y.get(),2),round(self.image_rotation.get(),2),round(self.image_skew_x.get(),2),round(self.image_skew_y.get(),2),round(self.image_turn_x.get(),2),round(self.image_turn_y.get(),2),self.show_image_bounds.get(),
+                copy.deepcopy(getattr(self,"mask_layers",[])),getattr(self,"active_layer",0))
     def checkpoint(self):
         if self._restoring:return
         st=self.capture_state()
@@ -916,13 +968,20 @@ class GoFit(tk.Tk):
         self._last_state=st; self.update_history_buttons()
     def restore_state(self,st):
         self._restoring=True
-        ratio,bg,glyph,fontp,sz,x,y,rot,xs,ys,inv,outl,sm,bgmode,blur,darken,bgzoom,glyphon,bg2,graddir,gvis,bwidth,bcolor,greveal,revealdir,bstyle,rsize,rspacing,bplace,dglyph,fgmode,copylayout,copycount,copycols,copydx,copydy,copyscale,copyrot,imgzoom,imgx,imgy,imgrot,imgskewx,imgskewy,imgturnx,imgturny,showimgbounds=st
+        ratio,bg,glyph,fontp,sz,x,y,rot,xs,ys,inv,outl,sm,bgmode,blur,darken,bgzoom,glyphon,bg2,graddir,gvis,bwidth,bcolor,greveal,revealdir,bstyle,rsize,rspacing,bplace,dglyph,fgmode,copylayout,copycount,copycols,copydx,copydy,copyscale,copyrot,imgzoom,imgx,imgy,imgrot,imgskewx,imgskewy,imgturnx,imgturny,showimgbounds,*history_tail=st
+        saved_layers,saved_active=(history_tail if len(history_tail)==2 else (None,0))
         self.ratio.set(ratio); self.target=PRESETS[ratio]; self.bg=bg; self.glyph=glyph; self.glyph_var.set(glyph); self.font_path=fontp
         if fontp:self.font_label.configure(text=os.path.basename(fontp))
         for var,val in [(self.size,sz),(self.xpos,x),(self.ypos,y),(self.rotation,rot),(self.xstretch,xs),(self.ystretch,ys)]: var.set(val); self._sync_display(var)
         self.invert.set(inv); self.show_outline.set(outl); self.show_mask.set(sm); self.bg_mode.set(bgmode); self.glyph_enabled.set(glyphon); self.bg2=bg2; self.gradient_direction.set(graddir); self.border_color=bcolor; self.reveal_direction.set(revealdir); self.border_style.set(bstyle); self.border_placement.set(bplace); self.decoration_glyph.set(dglyph); self.foreground_mode.set(fgmode); self.copy_layout.set(copylayout)
         for var,val in [(self.blur_radius,blur),(self.bg_darkness,darken),(self.bg_zoom,bgzoom),(self.glyph_visibility,gvis),(self.border_width,bwidth),(self.glyph_reveal,greveal),(self.repeat_size,rsize),(self.repeat_spacing,rspacing),(self.copy_count,copycount),(self.copy_columns,copycols),(self.copy_x_spacing,copydx),(self.copy_y_spacing,copydy),(self.copy_scale_step,copyscale),(self.copy_rotation_step,copyrot),(self.image_zoom,imgzoom),(self.image_x,imgx),(self.image_y,imgy),(self.image_rotation,imgrot),(self.image_skew_x,imgskewx),(self.image_skew_y,imgskewy),(self.image_turn_x,imgturnx),(self.image_turn_y,imgturny)]:var.set(val); self._sync_display(var)
         self.show_image_bounds.set(showimgbounds)
+        if saved_layers is not None:
+            self.mask_layers=copy.deepcopy(saved_layers)
+            self.active_layer=max(0,min(saved_active,len(self.mask_layers)-1)) if self.mask_layers else 0
+            if self.mask_layers:
+                self.apply_mask_layer(self.mask_layers[self.active_layer])
+                self.refresh_layer_list()
         self._restoring=False; self._last_state=st; self.toggle_glyph_section(); self.schedule_preview(0); self.update_history_buttons()
     def undo(self):
         if not self.undo_stack:return
@@ -1048,7 +1107,8 @@ class GoFit(tk.Tk):
                         kwargs.pop("post_process_mask", None); result = remove(base, **kwargs)
 
                 if not isinstance(result, Image.Image):
-                    result = Image.open(result)
+                    with Image.open(result) as opened:
+                        result = opened.convert("RGBA")
                 result = result.convert("RGBA")
                 self.after(0, lambda: self._finish_subject_isolation(result, None))
             except Exception as exc:
@@ -1278,9 +1338,148 @@ class GoFit(tk.Tk):
         p=filedialog.askopenfilename(filetypes=[("Images","*.png *.jpg *.jpeg *.webp *.bmp"),("All files","*.*")])
         if p:
             try:
-                self.source=ImageOps.exif_transpose(Image.open(p)).convert("RGBA"); self.source_original=self.source.copy(); self.source_path=p
+                with Image.open(p) as image_file:
+                    self.source=ImageOps.exif_transpose(image_file).convert("RGBA")
+                self.source_original=self.source.copy(); self.source_path=p
                 self.update_tech_status(); self.refresh_isolation_status(); self.schedule_preview(0)
             except Exception as e:messagebox.showerror(APP_NAME,f"Could not open image:\n{e}")
+
+    def _project_document(self):
+        variable_names=[
+            "ratio","size","xpos","ypos","rotation","xstretch","ystretch",
+            "glyph_visibility","glyph_reveal","reveal_direction","invert",
+            "show_outline","show_mask","bg_mode","blur_radius","bg_darkness",
+            "bg_zoom","glyph_enabled","gradient_direction","border_width",
+            "border_style","border_placement","decoration_glyph","repeat_size",
+            "repeat_spacing","foreground_mode","copy_layout","copy_count",
+            "copy_columns","copy_x_spacing","copy_y_spacing","copy_scale_step",
+            "copy_rotation_step","image_zoom","image_x","image_y","image_rotation",
+            "image_skew_x","image_skew_y","image_turn_x","image_turn_y",
+            "show_image_bounds","show_grid","snap_grid","grid_thirds",
+            "grid_divisions","grid_opacity",
+        ]
+        settings={}
+        for name in variable_names:
+            variable=getattr(self,name,None)
+            if variable is not None and hasattr(variable,"get"):
+                settings[name]=variable.get()
+        settings.update({
+            "glyph":self.glyph,
+            "font_path":self.font_path,
+            "bg":self.bg,
+            "bg2":self.bg2,
+            "border_color":self.border_color,
+        })
+        ai_mask=None
+        if self.ai_subject_mask is not None:
+            buffer=io.BytesIO()
+            self.ai_subject_mask.save(buffer,"PNG")
+            ai_mask=base64.b64encode(buffer.getvalue()).decode("ascii")
+        return {
+            "format":"gofit-project",
+            "version":1,
+            "source_path":getattr(self,"source_path",None),
+            "background_image_path":getattr(self,"background_image_path",None),
+            "settings":settings,
+            "mask_layers":copy.deepcopy(getattr(self,"mask_layers",[])),
+            "active_layer":getattr(self,"active_layer",0),
+            "ai_subject_mask_png":ai_mask,
+        }
+
+    def save_project(self):
+        p=filedialog.asksaveasfilename(defaultextension=".gofit.json",filetypes=[("GoFit project","*.gofit.json"),("JSON","*.json")],initialfile="gofit-project.gofit.json")
+        if not p:return
+        try:
+            with open(p,"w",encoding="utf-8") as project_file:
+                json.dump(self._project_document(),project_file,ensure_ascii=False,indent=2)
+            messagebox.showinfo(APP_NAME,f"Project saved:\n{p}")
+        except Exception as exc:
+            messagebox.showerror(APP_NAME,f"Could not save project:\n{exc}")
+
+    def _resolve_project_path(self,project_path,stored_path):
+        if not stored_path:return None
+        if os.path.isabs(stored_path):
+            return stored_path if os.path.isfile(stored_path) else None
+        candidate=os.path.normpath(os.path.join(os.path.dirname(project_path),stored_path))
+        return candidate if os.path.isfile(candidate) else None
+
+    def open_project(self):
+        p=filedialog.askopenfilename(filetypes=[("GoFit project","*.gofit.json"),("JSON","*.json"),("All files","*.*")])
+        if not p:return
+        try:
+            with open(p,"r",encoding="utf-8") as project_file:
+                document=json.load(project_file)
+            if document.get("format")!="gofit-project":raise ValueError("This is not a GoFit project file.")
+        except Exception as exc:
+            messagebox.showerror(APP_NAME,f"Could not open project:\n{exc}")
+            return
+
+        settings=document.get("settings",{})
+        missing=[]
+        source_path=self._resolve_project_path(p,document.get("source_path"))
+        if source_path:
+            try:
+                with Image.open(source_path) as image_file:
+                    self.source=ImageOps.exif_transpose(image_file).convert("RGBA")
+                self.source_original=self.source.copy(); self.source_path=source_path
+            except Exception as exc:missing.append(f"Source image: {exc}")
+        elif document.get("source_path"):missing.append("Source image file")
+
+        background_path=self._resolve_project_path(p,document.get("background_image_path"))
+        if background_path:
+            try:
+                with Image.open(background_path) as image_file:
+                    self.background_image=ImageOps.exif_transpose(image_file).convert("RGBA")
+                self.background_image_path=background_path
+            except Exception as exc:missing.append(f"Background image: {exc}")
+        elif document.get("background_image_path"):missing.append("Background image file")
+
+        for name,value in settings.items():
+            if name in ("glyph","font_path","bg","bg2","border_color"):continue
+            variable=getattr(self,name,None)
+            if variable is not None and hasattr(variable,"set"):
+                try:
+                    variable.set(value)
+                    if hasattr(variable,"_display"):self._sync_display(variable)
+                except (TypeError,ValueError,tk.TclError):continue
+        self.glyph=settings.get("glyph",self.glyph)
+        self.glyph_var.set(self.glyph)
+        self.font_path=settings.get("font_path")
+        if self.font_path:
+            self.font_label.configure(text=os.path.basename(self.font_path))
+        self.bg=settings.get("bg",self.bg)
+        self.bg2=settings.get("bg2",self.bg2)
+        self.border_color=settings.get("border_color",self.border_color)
+        if "ratio" in settings:
+            self.ratio.set(settings["ratio"]); self.target=PRESETS.get(settings["ratio"],PRESETS["16:9"])
+
+        ai_mask_data=document.get("ai_subject_mask_png")
+        if ai_mask_data:
+            try:
+                with Image.open(io.BytesIO(base64.b64decode(ai_mask_data))) as mask_file:
+                    self.ai_subject_mask=mask_file.convert("L")
+                self.ai_subject_mask_original=self.ai_subject_mask.copy()
+                self.mask_repair_undo.clear(); self.mask_repair_redo.clear()
+                if self.source_original is not None:
+                    base=self.source_original.copy().convert("RGBA")
+                    base.putalpha(self.ai_subject_mask.resize(base.size,Image.Resampling.LANCZOS))
+                    self.source=base
+            except Exception as exc:missing.append(f"AI mask: {exc}")
+
+        saved_layers=document.get("mask_layers")
+        if isinstance(saved_layers,list):
+            self.mask_layers=copy.deepcopy(saved_layers)
+            saved_active=max(0,min(int(document.get("active_layer",0)),len(self.mask_layers)-1)) if self.mask_layers else 0
+            self.active_layer=saved_active
+            if self.mask_layers:self.apply_mask_layer(self.mask_layers[self.active_layer])
+            self.refresh_layer_list()
+
+        self.update_tech_status(); self.refresh_isolation_status(); self.schedule_preview(0)
+        self.checkpoint()
+        if missing:
+            messagebox.showwarning(APP_NAME,"Project loaded with missing external files:\n\n"+ "\n".join(missing))
+        else:
+            messagebox.showinfo(APP_NAME,f"Project loaded:\n{p}")
     def choose_font(self):
         p=filedialog.askopenfilename(filetypes=[("Font files","*.ttf *.otf"),("All files","*.*")])
         if p:self.font_path=p; self.font_label.configure(text=os.path.basename(p)); self.schedule_preview()
@@ -1351,7 +1550,9 @@ class GoFit(tk.Tk):
         p=filedialog.askopenfilename(filetypes=[("Images","*.png *.jpg *.jpeg *.webp *.bmp"),("All files","*.*")])
         if p:
             try:
-                self.background_image=ImageOps.exif_transpose(Image.open(p)).convert("RGBA"); self.background_image_path=p; self.bg_mode.set("Image"); self.schedule_preview(0); self.checkpoint()
+                with Image.open(p) as image_file:
+                    self.background_image=ImageOps.exif_transpose(image_file).convert("RGBA")
+                self.background_image_path=p; self.bg_mode.set("Image"); self.schedule_preview(0); self.checkpoint()
             except Exception as e:messagebox.showerror(APP_NAME,f"Could not open background image:\n{e}")
     def change_ratio(self):self.target=PRESETS[self.ratio.get()]; self.update_tech_status(); self.schedule_preview()
     def on_glyph(self):

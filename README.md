@@ -2,7 +2,7 @@
 
 **PROTOTYPE 0003 // 試作計画 0003**  
 **DEVELOPMENT / ADJUSTMENT PHASE // 開発・調整工程**  
-**BUILD 1.6.6**
+**BUILD 1.7**
 
 GoFit is a compact Windows image-composition utility for quickly fitting, positioning, masking, isolating, repairing, and exporting images for common social-media and entertainment aspect ratios.
 
@@ -19,6 +19,7 @@ The project began as a deliberately small glyph-mask proof of concept. It has gr
 ### Image and Canvas
 
 - Open an image and place it on a target canvas.
+- Save and reopen editable GoFit project files with linked source/background images and repaired AI masks.
 - Common output presets including **16:9, 9:16, 1:1, and 4:5**.
 - Contain and Cover canvas behavior.
 - Solid-color, gradient, transparent, mirrored, blurred, and image-derived canvas backgrounds.
@@ -277,6 +278,9 @@ Only the containing folder is copied, not the filename. This makes it easy to pa
 
 ## Keyboard Shortcuts
 
+The bottom status bar includes a **SHORTCUTS** menu that opens a complete list of canvas, history,
+mask, and mask-repair shortcuts.
+
 | Shortcut | Action |
 |---|---|
 | `Ctrl+Z` | Undo |
@@ -296,27 +300,19 @@ Mask Repair has additional contextual controls documented in its section above a
 
 ## Windows Application
 
-GoFit can be packaged as a standalone Windows desktop application using PyInstaller's **one-directory** mode.
+GoFit can be packaged as a standalone portable Windows desktop application using PyInstaller's **one-file** mode.
 
-The packaged application is located under:
-
-```text
-dist\GoFit\
-```
-
-Launch:
+The finished distributable is:
 
 ```text
-dist\GoFit\GoFit.exe
+dist\GoFit.exe
 ```
 
-The entire `dist\GoFit\` directory is the application package. Do not copy or distribute only `GoFit.exe`; the executable depends on the accompanying `_internal` files, including the packaged Python runtime.
+`GoFit.exe` contains the GoFit application, packaged Python runtime, application artwork, and the dependencies required by the build. Python does not need to be separately installed on the target Windows machine.
 
-The `build\` directory contains PyInstaller intermediate files and is **not** the distributable application.
+The optional AI segmentation model files are intentionally **not** bundled inside `GoFit.exe`. When Subject Isolation requires a model that is not already present, the model is stored separately in the user's local rembg model directory. GoFit's **? HELP → AI MODEL STORAGE** panel can inspect and remove those downloaded models.
 
-Python does not need to be separately installed on the target Windows machine when using the packaged build.
-
----
+The `build\` directory contains PyInstaller intermediate files and is **not** part of the distributable application.
 
 ## Run from Source
 
@@ -331,6 +327,15 @@ python -m pip install -r requirements.txt
 python app.py
 ```
 
+## Automated Tests
+
+GoFit's standard-library unittest suite validates project serialization, mask-copy layouts,
+Pillow composition helpers, and perspective solving without requiring a visible GUI.
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
 A minimal `requirements.txt` for the current application is:
 
 ```text
@@ -338,47 +343,38 @@ Pillow>=12.0,<14
 rembg[cpu]
 ```
 
----
-
 ## Building GoFit
 
-A separate `.buildenv` virtual environment can keep packaging dependencies isolated from the normal development environment.
+Build GoFit with the same Python environment that contains the optional rembg and ONNX Runtime dependencies. Using `python -m PyInstaller` helps ensure the build is performed by that same Python interpreter.
 
-### Create the Build Environment
-
-```powershell
-py -3.11 -m venv .buildenv
-.\.buildenv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m pip install pyinstaller
-```
-
-Verify the active environment:
+Before building, verify the active environment:
 
 ```powershell
 python --version
 python -c "import sys; print(sys.executable)"
-python -c "import rembg, onnxruntime; print('Dependencies OK')"
+python -c "import rembg, onnxruntime; print('rembg:', rembg.__file__); print('onnxruntime:', onnxruntime.__version__)"
+python -m PyInstaller --version
 ```
 
-### Build the Windows Application
+### Recommended Windows One-File Build
 
-From the GoFit project root with `.buildenv` active:
+From the GoFit project root:
 
 ```powershell
-python -m PyInstaller --noconfirm --clean --windowed --onedir --name GoFit --icon GoFit.ico --add-data "GoFit.png:." --add-data "GoFit.ico:." --collect-all rembg --collect-all onnxruntime app.py
+python -m PyInstaller --noconfirm --clean --windowed --onefile --name GoFit --icon GoFit.ico --add-data "GoFit.png;." --collect-all rembg --collect-all onnxruntime --collect-all pymatting --hidden-import rembg --hidden-import rembg.bg --hidden-import rembg.sessions --hidden-import onnxruntime app.py
 ```
 
-The finished application is created under:
+This is the recommended build command for the current application. The explicit rembg, ONNX Runtime, and pymatting collection options are included because Subject Isolation depends on components that may not be discovered reliably by a basic PyInstaller build.
+
+The completed portable application is created as:
 
 ```text
-dist\GoFit\
+dist\GoFit.exe
 ```
 
-The `GoFit.png` and `GoFit.ico` assets are explicitly included so the application, Help Center, startup interface, and Windows executable can use the project artwork.
+Only `GoFit.exe` is required for the core portable application. AI model files remain external and are managed separately through rembg/GoFit model storage.
 
----
+The `GoFit.png` asset is explicitly included for the application, Help Center, and startup artwork. `GoFit.ico` is supplied to PyInstaller as the Windows executable icon.
 
 ## Application Icon
 
@@ -410,7 +406,7 @@ GoFit belongs to a family of experimental utilities using permanent project/cata
 
 ```text
 PROTOTYPE 0003 = GoFit
-BUILD 1.6.6    = current software revision
+BUILD 1.7      = current software revision
 ```
 
 The word **PROTOTYPE** describes the project family rather than software maturity. GoFit can remain **PROTOTYPE 0003** regardless of how mature the application becomes.
@@ -531,7 +527,7 @@ Features should earn their place in the interface. Complexity can exist undernea
 
 ## Current Status
 
-**PROTOTYPE 0003 // BUILD 1.6.6**
+**PROTOTYPE 0003 // BUILD 1.7**
 
 GoFit has progressed from its original glyph-mask experiment into a functional Windows image-composition utility with direct manipulation, reusable glyph masks, editable mask layers, local AI subject isolation, repairable segmentation masks, precision mask navigation, model-storage management, contextual guidance, application artwork, and Windows packaging.
 
